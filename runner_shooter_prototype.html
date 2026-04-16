@@ -1,0 +1,880 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dual Lane Zombie Corridor</title>
+  <style>
+    :root {
+      --glass-bg: rgba(255,255,255,0.14);
+      --glass-stroke: rgba(255,255,255,0.28);
+      --glass-shadow: 0 18px 40px rgba(10, 20, 40, 0.35);
+      --text: #eff7ff;
+      --muted: #b6d3ea;
+      --good: #7ef4bf;
+      --warn: #ffd16a;
+      --bad: #ff8e99;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at top, #264d7f 0%, #10233f 40%, #071425 100%);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: var(--text);
+    }
+    canvas { display:block; width:100vw; height:100vh; }
+    .overlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .topbar, .bottombar, .notice, .debug-panel {
+      background: linear-gradient(180deg, rgba(255,255,255,0.18), rgba(255,255,255,0.08));
+      border: 1px solid var(--glass-stroke);
+      box-shadow: var(--glass-shadow), inset 0 1px 0 rgba(255,255,255,0.25);
+      backdrop-filter: blur(18px) saturate(160%);
+      -webkit-backdrop-filter: blur(18px) saturate(160%);
+    }
+    .topbar {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 12px;
+      padding: 14px;
+      border-radius: 24px;
+      pointer-events: auto;
+    }
+    .stat {
+      padding: 10px 12px;
+      border-radius: 18px;
+      background: rgba(255,255,255,0.08);
+      border: 1px solid rgba(255,255,255,0.14);
+      min-height: 76px;
+    }
+    .label { font-size: 12px; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; }
+    .value { font-size: 26px; font-weight: 800; margin-top: 4px; }
+    .sub { font-size: 13px; color: #d6e8f8; margin-top: 4px; }
+    .mid {
+      display:flex;
+      justify-content: center;
+      margin-top: 18px;
+    }
+    .notice {
+      max-width: 700px;
+      padding: 16px 20px;
+      border-radius: 22px;
+      text-align:center;
+      font-size: 15px;
+      line-height: 1.45;
+    }
+    .bottombar {
+      align-self: center;
+      padding: 10px 18px;
+      border-radius: 999px;
+      font-size: 14px;
+      color: #ddedfb;
+    }
+    .pill { color: white; font-weight: 700; margin: 0 8px; }
+    .debug-toggle {
+      position: fixed;
+      right: 18px;
+      top: 18px;
+      pointer-events: auto;
+      padding: 10px 16px;
+      border-radius: 999px;
+      border: 1px solid var(--glass-stroke);
+      background: linear-gradient(180deg, rgba(255,255,255,0.22), rgba(255,255,255,0.08));
+      color: white;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: var(--glass-shadow);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+    }
+    .debug-panel {
+      position: fixed;
+      top: 68px;
+      right: 18px;
+      width: 320px;
+      max-height: calc(100vh - 90px);
+      overflow: auto;
+      padding: 14px;
+      border-radius: 24px;
+      pointer-events: auto;
+      display: none;
+    }
+    .debug-panel.open { display:block; }
+    .debug-panel h3 { margin: 6px 0 10px; font-size: 16px; }
+    .debug-row { display:grid; grid-template-columns: 1fr auto; gap: 8px; align-items:center; margin: 8px 0; }
+    .debug-row input { width: 96px; }
+    .debug-actions { display:flex; gap: 8px; margin-top: 10px; }
+    .debug-actions button {
+      flex:1; padding:10px; border-radius: 14px; border:1px solid rgba(255,255,255,.2);
+      background: rgba(255,255,255,.1); color:white; cursor:pointer;
+    }
+    .hidden { display:none !important; }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <button class="debug-toggle" id="debugToggle">DEBUG</button>
+  <div class="debug-panel" id="debugPanel"></div>
+  <div class="overlay">
+    <div>
+      <div class="topbar">
+        <div class="stat"><div class="label">玩家血量</div><div class="value" id="playerHp">100</div><div class="sub" id="playerHpSub">MAX 100</div></div>
+        <div class="stat"><div class="label">伤害 / 子弹</div><div class="value" id="damage">1</div><div class="sub" id="damageSub">基础输出</div></div>
+        <div class="stat"><div class="label">射速</div><div class="value" id="fireRate">3.0/s</div><div class="sub" id="fireRateSub">越高越快</div></div>
+        <div class="stat"><div class="label">左道木板</div><div class="value" id="boardLayer">3 层</div><div class="sub" id="boardHp">下一块升级木板</div></div>
+        <div class="stat"><div class="label">右道僵尸</div><div class="value" id="zombieHp">6 / 排</div><div class="sub" id="zombieSub">逐波变强</div></div>
+        <div class="stat"><div class="label">金币 / 波次</div><div class="value" id="goldWave">0 / 1</div><div class="sub" id="progress">右道撑到终点</div></div>
+      </div>
+      <div class="mid">
+        <div class="notice" id="notice">
+          <strong>双道走廊：</strong>左道是移动的木板升级栈，打掉当前板才会露出下一块；右道是 6 只一排的僵尸群。<br>
+          <span style="color:#7ef4bf">A/D 或 ←/→</span> 左右移动，<span style="color:#ffd16a">Space</span> 开始，<span style="color:#ffb5bf">R</span> 重开，<span style="color:#9ee6ff">`</span> 调试。
+        </div>
+      </div>
+    </div>
+    <div class="bottombar">
+      <span class="pill">左道：</span>移动木板升级
+      <span class="pill">右道：</span>每排 6 个僵尸
+      <span class="pill">目标：</span>边拿升级边活到终点
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const ui = {
+      playerHp: document.getElementById('playerHp'),
+      playerHpSub: document.getElementById('playerHpSub'),
+      damage: document.getElementById('damage'),
+      damageSub: document.getElementById('damageSub'),
+      fireRate: document.getElementById('fireRate'),
+      fireRateSub: document.getElementById('fireRateSub'),
+      boardLayer: document.getElementById('boardLayer'),
+      boardHp: document.getElementById('boardHp'),
+      zombieHp: document.getElementById('zombieHp'),
+      zombieSub: document.getElementById('zombieSub'),
+      goldWave: document.getElementById('goldWave'),
+      progress: document.getElementById('progress'),
+      notice: document.getElementById('notice'),
+      debugPanel: document.getElementById('debugPanel'),
+      debugToggle: document.getElementById('debugToggle')
+    };
+
+    const defaults = {
+      worldSpeedScale: 0.33,
+      keyboardSpeed: 4.2,
+      playerMaxHp: 100,
+      playerBaseDamage: 1,
+      playerFireInterval: 330,
+      playerBulletSpeed: 16,
+      winDistance: 165,
+      laneGapRatio: 0.06,
+      boardMinLayers: 3,
+      boardMaxLayers: 5,
+      boardBaseHp: 4.6,
+      boardWaveGrowth: 1.15,
+      boardLayerGrowth: 1.25,
+      boardRandomBonusChance: 0.16,
+      boardContactWidth: 0.58,
+      boardHeight: 42,
+      boardSpeedBase: 1.55,
+      zombieBaseHp: 6,
+      zombieHpWaveGrowth: 1.18,
+      zombieContactDamageBase: 8,
+      zombieContactDamageGrowth: 1.06,
+      zombieRowInterval: 1800,
+      zombieSpeedBase: 1.7,
+      zombieSpeedRamp: 0.05,
+      goldPerZombie: 1,
+      rowsPerWave: 4,
+      maxWaves: 22,
+    };
+
+    const state = {
+      config: JSON.parse(JSON.stringify(defaults)),
+      running: false,
+      gameOver: false,
+      won: false,
+      worldDistance: 0,
+      wave: 1,
+      rowsSpawned: 0,
+      score: 0,
+      gold: 0,
+      keys: new Set(),
+      bullets: [],
+      particles: [],
+      floaters: [],
+      zombieRows: [],
+      lastSpawnAt: 0,
+      player: null,
+      boardStack: null,
+      time: 0,
+      debugOpen: false,
+      upgrades: [],
+      touchActive: false,
+    };
+
+    const rng = (a, b) => Math.random() * (b - a) + a;
+    const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const choose = arr => arr[Math.floor(Math.random() * arr.length)];
+
+    function resize() {
+      canvas.width = window.innerWidth * Math.max(1, window.devicePixelRatio || 1);
+      canvas.height = window.innerHeight * Math.max(1, window.devicePixelRatio || 1);
+      canvas.style.width = window.innerWidth + 'px';
+      canvas.style.height = window.innerHeight + 'px';
+      ctx.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
+    }
+
+    function makePlayer() {
+      return {
+        x: window.innerWidth * 0.5,
+        y: window.innerHeight * 0.84,
+        maxHp: state.config.playerMaxHp,
+        hp: state.config.playerMaxHp,
+        damage: state.config.playerBaseDamage,
+        fireInterval: state.config.playerFireInterval,
+        bulletSpeed: state.config.playerBulletSpeed,
+        bulletsPerShot: 1,
+        pierce: 0,
+        explosive: 0,
+        spread: 0,
+        bulletSize: 7,
+        fireTimer: 0,
+      };
+    }
+
+    function buildBoardStack() {
+      const layerCount = Math.round(rng(state.config.boardMinLayers, state.config.boardMaxLayers));
+      const boards = [];
+      for (let i = 0; i < layerCount; i++) {
+        const hp = Math.round(state.config.boardBaseHp * Math.pow(state.config.boardWaveGrowth, state.wave - 1) * Math.pow(state.config.boardLayerGrowth, i));
+        boards.push({
+          layer: i + 1,
+          maxHp: hp,
+          hp,
+          widthScale: clamp(1 - (state.wave - 1) * 0.018 - i * 0.05, 0.64, 1),
+          reward: rollBoardReward(i),
+        });
+      }
+      return {
+        x: laneCenter('left'),
+        y: -48,
+        speed: state.config.boardSpeedBase * state.config.worldSpeedScale,
+        width: laneWidth() * state.config.boardContactWidth,
+        height: state.config.boardHeight,
+        boards,
+        activeIndex: 0,
+      };
+    }
+
+    function rollBoardReward(layerIndex) {
+      const core = ['damage', 'rate', 'multi', 'pierce', 'explosive'];
+      const randoms = ['heal', 'gold', 'haste'];
+      if (Math.random() < state.config.boardRandomBonusChance) return choose(randoms);
+      return core[layerIndex % core.length];
+    }
+
+    function currentBoard() {
+      return state.boardStack?.boards[state.boardStack.activeIndex] || null;
+    }
+
+    function lanePadding() { return Math.min(32, window.innerWidth * 0.03); }
+    function corridorRect() {
+      const w = Math.min(window.innerWidth * 0.7, 840);
+      return { x: (window.innerWidth - w) / 2, y: 86, w, h: window.innerHeight - 156 };
+    }
+    function laneWidth() {
+      const rect = corridorRect();
+      const gap = rect.w * state.config.laneGapRatio;
+      return (rect.w - gap) / 2;
+    }
+    function laneCenter(side) {
+      const rect = corridorRect();
+      const gap = rect.w * state.config.laneGapRatio;
+      const lw = laneWidth();
+      return side === 'left'
+        ? rect.x + lw / 2
+        : rect.x + lw + gap + lw / 2;
+    }
+
+    function spawnZombieRow() {
+      const row = {
+        y: -30,
+        speed: (state.config.zombieSpeedBase + state.wave * state.config.zombieSpeedRamp) * state.config.worldSpeedScale,
+        zombies: []
+      };
+      const laneW = laneWidth();
+      const center = laneCenter('right');
+      const startX = center - laneW * 0.37;
+      const spacing = laneW * 0.148;
+      for (let i = 0; i < 6; i++) {
+        const hp = Math.max(1, Math.round(state.config.zombieBaseHp * Math.pow(state.config.zombieHpWaveGrowth, state.wave - 1) * (1 + state.rowsSpawned * 0.04)));
+        row.zombies.push({
+          x: startX + i * spacing,
+          yOffset: (i % 2) * 10,
+          r: 14,
+          maxHp: hp,
+          hp,
+          contactDamage: Math.round(state.config.zombieContactDamageBase * Math.pow(state.config.zombieContactDamageGrowth, state.wave - 1)),
+          alive: true
+        });
+      }
+      state.zombieRows.push(row);
+      state.rowsSpawned += 1;
+      state.wave = 1 + Math.floor(state.rowsSpawned / state.config.rowsPerWave);
+    }
+
+    function resetGame() {
+      state.running = false;
+      state.gameOver = false;
+      state.won = false;
+      state.worldDistance = 0;
+      state.wave = 1;
+      state.rowsSpawned = 0;
+      state.score = 0;
+      state.gold = 0;
+      state.bullets = [];
+      state.particles = [];
+      state.floaters = [];
+      state.zombieRows = [];
+      state.lastSpawnAt = 0;
+      state.time = 0;
+      state.player = makePlayer();
+      state.boardStack = buildBoardStack();
+      state.upgrades = [];
+      ui.notice.classList.remove('hidden');
+      syncUI();
+      window.game = exposeGame();
+    }
+
+    function exposeGame() {
+      return {
+        get running() { return state.running; },
+        get wave() { return state.wave; },
+        get gold() { return state.gold; },
+        get boardIndex() { return state.boardStack?.activeIndex ?? 0; },
+        get currentBoard() { return currentBoard(); },
+        get zombies() { return state.zombieRows.flatMap(r => r.zombies.filter(z => z.alive)); },
+        get player() { return state.player; },
+        state,
+      };
+    }
+
+    function grantUpgrade(kind) {
+      const p = state.player;
+      let text = '';
+      if (kind === 'damage') { p.damage = +(p.damage * 1.28 + 0.35).toFixed(2); text = '伤害上升'; }
+      if (kind === 'rate') { p.fireInterval = Math.max(95, Math.round(p.fireInterval * 0.88)); text = '射速上升'; }
+      if (kind === 'multi') { p.bulletsPerShot = Math.min(5, p.bulletsPerShot + 1); text = '子弹+1'; }
+      if (kind === 'pierce') { p.pierce = Math.min(4, p.pierce + 1); text = '穿透+1'; }
+      if (kind === 'explosive') { p.explosive = Math.min(52, p.explosive + 10); text = '爆炸强化'; }
+      if (kind === 'heal') { p.hp = Math.min(p.maxHp, p.hp + 16); text = '恢复生命'; }
+      if (kind === 'gold') { state.gold += 10 + state.wave; text = '金币奖励'; }
+      if (kind === 'haste') { p.bulletSpeed += 1.8; text = '弹速上升'; }
+      state.upgrades.unshift(text);
+      state.upgrades = state.upgrades.slice(0, 4);
+      if (state.boardStack) addFloater(state.boardStack.x, state.boardStack.y - 20, text, '#7ef4bf');
+      syncUI();
+    }
+
+    function shoot(dt) {
+      const p = state.player;
+      p.fireTimer -= dt;
+      if (p.fireTimer > 0 || !state.running || state.gameOver) return;
+      p.fireTimer += p.fireInterval;
+      const count = p.bulletsPerShot;
+      for (let i = 0; i < count; i++) {
+        const spread = count === 1 ? 0 : (i - (count - 1) / 2) * 8;
+        state.bullets.push({
+          x: p.x + spread,
+          y: p.y - 22,
+          vx: spread * 0.02,
+          vy: -p.bulletSpeed,
+          damage: p.damage,
+          size: p.bulletSize,
+          pierceLeft: p.pierce,
+          explosive: p.explosive,
+        });
+      }
+    }
+
+    function addParticles(x, y, color, count = 8) {
+      for (let i = 0; i < count; i++) {
+        state.particles.push({ x, y, vx: rng(-2,2), vy: rng(-2,2), life: rng(22,38), color });
+      }
+    }
+
+    function addFloater(x, y, text, color = '#fff') {
+      state.floaters.push({ x, y, text, color, life: 54 });
+    }
+
+    function hitBoard(board, bullet) {
+      board.hp -= bullet.damage;
+      addParticles(bullet.x, bullet.y, '#c88943', 9);
+      addFloater(state.boardStack.x, state.boardStack.y - 52, '-' + bullet.damage.toFixed(1), '#ffd16a');
+      if (board.hp <= 0) {
+        addParticles(state.boardStack.x, state.boardStack.y, '#e9b36d', 20);
+        grantUpgrade(board.reward);
+        state.boardStack.activeIndex += 1;
+        if (!currentBoard()) {
+          state.boardStack = buildBoardStack();
+          addFloater(state.boardStack.x, 96, '新木板栈', '#9ee6ff');
+        }
+      }
+      syncUI();
+    }
+
+    function hitZombie(zombie, bullet, row) {
+      zombie.hp -= bullet.damage;
+      addParticles(bullet.x, bullet.y, '#89f08e', 6);
+      addFloater(zombie.x, row.y + zombie.yOffset - 16, '-' + bullet.damage.toFixed(1), '#b8ffba');
+      if (zombie.hp <= 0 && zombie.alive) {
+        zombie.alive = false;
+        state.gold += state.config.goldPerZombie;
+        state.score += 15;
+        addParticles(zombie.x, row.y + zombie.yOffset, '#85ffab', 15);
+        addFloater(zombie.x, row.y + zombie.yOffset - 20, '+1G', '#ffd16a');
+      }
+      syncUI();
+    }
+
+    function explode(x, y, radius, damage) {
+      addParticles(x, y, '#ffbf80', 18);
+      for (const row of state.zombieRows) {
+        for (const zombie of row.zombies) {
+          if (!zombie.alive) continue;
+          const dx = zombie.x - x, dy = (row.y + zombie.yOffset) - y;
+          if (dx*dx + dy*dy <= radius*radius) hitZombie(zombie, { damage }, row);
+        }
+      }
+      const board = currentBoard();
+      if (board) {
+        const dx = state.boardStack.x - x, dy = state.boardStack.y - y;
+        if (dx*dx + dy*dy <= radius*radius) hitBoard(board, { damage });
+      }
+    }
+
+    function bulletCollisions() {
+      for (let i = state.bullets.length - 1; i >= 0; i--) {
+        const b = state.bullets[i];
+        let remove = false;
+        const board = currentBoard();
+        if (board) {
+          const bw = state.boardStack.width * board.widthScale;
+          const bh = state.boardStack.height;
+          if (b.x > state.boardStack.x - bw/2 && b.x < state.boardStack.x + bw/2 && b.y > state.boardStack.y - bh/2 && b.y < state.boardStack.y + bh/2) {
+            hitBoard(board, b);
+            if (b.explosive) explode(b.x, b.y, b.explosive, Math.max(1, b.damage * 0.55));
+            if (b.pierceLeft > 0) b.pierceLeft -= 1; else remove = true;
+          }
+        }
+        if (!remove) {
+          outer: for (const row of state.zombieRows) {
+            for (const zombie of row.zombies) {
+              if (!zombie.alive) continue;
+              const zx = zombie.x, zy = row.y + zombie.yOffset;
+              const dx = b.x - zx, dy = b.y - zy;
+              if (dx*dx + dy*dy <= (zombie.r + b.size) * (zombie.r + b.size)) {
+                hitZombie(zombie, b, row);
+                if (b.explosive) explode(b.x, b.y, b.explosive, Math.max(1, b.damage * 0.55));
+                if (b.pierceLeft > 0) b.pierceLeft -= 1; else remove = true;
+                break outer;
+              }
+            }
+          }
+        }
+        if (remove) state.bullets.splice(i, 1);
+      }
+    }
+
+    function contactChecks() {
+      for (let i = state.zombieRows.length - 1; i >= 0; i--) {
+        const row = state.zombieRows[i];
+        let aliveCount = 0;
+        for (const zombie of row.zombies) {
+          if (!zombie.alive) continue;
+          aliveCount += 1;
+          const zy = row.y + zombie.yOffset;
+          const dx = zombie.x - state.player.x;
+          const dy = zy - state.player.y;
+          if (dx*dx + dy*dy < 28 * 28) {
+            state.player.hp -= zombie.contactDamage;
+            zombie.alive = false;
+            addParticles(zombie.x, zy, '#ff8e99', 14);
+            addFloater(state.player.x, state.player.y - 34, '-' + zombie.contactDamage + ' HP', '#ff8e99');
+          }
+        }
+        if (aliveCount === 0 || row.y > window.innerHeight + 60) state.zombieRows.splice(i, 1);
+      }
+      if (state.player.hp <= 0) {
+        state.player.hp = 0;
+        state.gameOver = true;
+        state.running = false;
+        ui.notice.textContent = '你被僵尸淹没了。按 R 重新开始，或打开 DEBUG 调参数。';
+        ui.notice.classList.remove('hidden');
+      }
+    }
+
+    function movePlayer(dt) {
+      const left = state.keys.has('ArrowLeft') || state.keys.has('KeyA');
+      const right = state.keys.has('ArrowRight') || state.keys.has('KeyD');
+      const rect = corridorRect();
+      const pad = lanePadding();
+      const step = state.config.keyboardSpeed * (dt / 16.6667);
+      if (left) state.player.x -= step;
+      if (right) state.player.x += step;
+      state.player.x = clamp(state.player.x, rect.x + pad, rect.x + rect.w - pad);
+    }
+
+    function update(dt) {
+      if (!state.running || state.gameOver || state.won) return;
+      state.worldDistance += 0.038 * dt * state.config.worldSpeedScale;
+      if (state.worldDistance >= state.config.winDistance) {
+        state.won = true;
+        state.running = false;
+        ui.notice.textContent = '成功通关。你可以继续用 DEBUG 调刷新、血量和速度。';
+        ui.notice.classList.remove('hidden');
+      }
+      movePlayer(dt);
+      shoot(dt);
+      for (const b of state.bullets) {
+        b.x += b.vx * (dt / 16.6667);
+        b.y += b.vy * (dt / 16.6667);
+      }
+      state.bullets = state.bullets.filter(b => b.y > -80 && b.x > -80 && b.x < window.innerWidth + 80);
+
+      if (state.time - state.lastSpawnAt > state.config.zombieRowInterval) {
+        spawnZombieRow();
+        state.lastSpawnAt = state.time;
+      }
+      if (state.boardStack) {
+        state.boardStack.y += state.boardStack.speed * (dt / 16.6667);
+        if (state.boardStack.y > window.innerHeight + 80) state.boardStack = buildBoardStack();
+      } else {
+        state.boardStack = buildBoardStack();
+      }
+      for (const row of state.zombieRows) row.y += row.speed * (dt / 16.6667);
+      bulletCollisions();
+      contactChecks();
+      for (const p of state.particles) {
+        p.x += p.vx; p.y += p.vy; p.life -= 1; p.vx *= 0.97; p.vy *= 0.97;
+      }
+      state.particles = state.particles.filter(p => p.life > 0);
+      for (const f of state.floaters) { f.y -= 0.65; f.life -= 1; }
+      state.floaters = state.floaters.filter(f => f.life > 0);
+      syncUI();
+    }
+
+    function drawBackground() {
+      const w = window.innerWidth, h = window.innerHeight;
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, '#163258');
+      grad.addColorStop(0.4, '#0f213d');
+      grad.addColorStop(1, '#071321');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      const rect = corridorRect();
+      ctx.fillStyle = 'rgba(190,230,255,0.09)';
+      roundRect(rect.x, rect.y, rect.w, rect.h, 28, true);
+      const laneGap = rect.w * state.config.laneGapRatio;
+      const dividerX = rect.x + laneWidth() + laneGap / 2;
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(dividerX - 2, rect.y + 12, 4, rect.h - 24);
+      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+      ctx.lineWidth = 2;
+      roundRect(rect.x, rect.y, rect.w, rect.h, 28, false, true);
+
+      for (let i = 0; i < 20; i++) {
+        const y = rect.y + i * (rect.h / 20);
+        ctx.strokeStyle = i % 2 ? 'rgba(255,255,255,0.035)' : 'rgba(126,244,191,0.025)';
+        ctx.beginPath();
+        ctx.moveTo(rect.x + 20, y);
+        ctx.lineTo(rect.x + rect.w - 20, y);
+        ctx.stroke();
+      }
+
+      labelLane('左道：木板升级', laneCenter('left'), rect.y + 34, '#ffd16a');
+      labelLane('右道：6只僵尸一排', laneCenter('right'), rect.y + 34, '#9df4b8');
+    }
+
+    function drawBoardStack() {
+      const stack = state.boardStack;
+      const board = currentBoard();
+      if (!stack || !board) return;
+      const visibleBehind = Math.min(3, stack.boards.length - stack.activeIndex - 1);
+      for (let i = visibleBehind; i >= 1; i--) {
+        const layer = stack.boards[stack.activeIndex + i];
+        const w = stack.width * layer.widthScale;
+        const y = stack.y + i * 8;
+        ctx.globalAlpha = 0.25 + i * 0.08;
+        drawWoodBoard(stack.x, y, w, stack.height, false);
+      }
+      ctx.globalAlpha = 1;
+      drawWoodBoard(stack.x, stack.y, stack.width * board.widthScale, stack.height, true);
+      drawHpBar(stack.x, stack.y - 42, 126, 12, board.hp / board.maxHp, '#ffd16a');
+      drawText(stack.x, stack.y - 58, `木板 ${board.layer}/${stack.boards.length} · HP ${Math.max(0, Math.ceil(board.hp))}/${board.maxHp}`, '#fff5cb', 14, 'center');
+      drawText(stack.x, stack.y + 5, rewardLabel(board.reward), '#3b2410', 16, 'center', 800);
+    }
+
+    function rewardLabel(key) {
+      return ({ damage:'伤害', rate:'射速', multi:'加弹', pierce:'穿透', explosive:'爆炸', heal:'回血', gold:'金币', haste:'弹速' })[key] || key;
+    }
+
+    function drawWoodBoard(x, y, w, h, active) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.fillStyle = active ? '#d79a53' : '#bd8246';
+      roundRect(-w/2, -h/2, w, h, 14, true);
+      ctx.strokeStyle = active ? '#ffe0aa' : '#9b6534';
+      ctx.lineWidth = 3;
+      roundRect(-w/2, -h/2, w, h, 14, false, true);
+      ctx.strokeStyle = 'rgba(80,42,13,0.45)';
+      ctx.lineWidth = 2;
+      for (let i = -1; i <= 1; i++) {
+        ctx.beginPath();
+        ctx.moveTo(-w * 0.38, i * 10);
+        ctx.lineTo(w * 0.38, i * 10 + (i===0 ? 5 : -5));
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawZombies() {
+      for (const row of state.zombieRows) {
+        for (const zombie of row.zombies) {
+          if (!zombie.alive) continue;
+          const y = row.y + zombie.yOffset;
+          ctx.fillStyle = '#7ef4bf';
+          ctx.beginPath();
+          ctx.arc(zombie.x, y, zombie.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#0f2332';
+          ctx.beginPath(); ctx.arc(zombie.x - 5, y - 3, 3, 0, Math.PI*2); ctx.fill();
+          ctx.beginPath(); ctx.arc(zombie.x + 5, y - 3, 3, 0, Math.PI*2); ctx.fill();
+          ctx.fillRect(zombie.x - 6, y + 6, 12, 3);
+          drawHpBar(zombie.x, y - 24, 40, 6, zombie.hp / zombie.maxHp, '#7ef4bf');
+          drawText(zombie.x, y - 31, `${Math.ceil(zombie.hp)}`, '#eafff0', 11, 'center');
+        }
+      }
+    }
+
+    function drawPlayer() {
+      const p = state.player;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.fillStyle = '#75d2ff';
+      roundRect(-14, -14, 28, 34, 10, true);
+      ctx.fillStyle = '#10253e';
+      ctx.fillRect(-3, -22, 6, 14);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-2, -34, 4, 18);
+      ctx.fillStyle = '#9de2ff';
+      ctx.beginPath();
+      ctx.moveTo(-12, 10); ctx.lineTo(-22, 22); ctx.lineTo(-10, 20); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(12, 10); ctx.lineTo(22, 22); ctx.lineTo(10, 20); ctx.fill();
+      ctx.restore();
+      drawHpBar(p.x, p.y + 34, 92, 8, p.hp / p.maxHp, '#75d2ff');
+    }
+
+    function drawBullets() {
+      for (const b of state.bullets) {
+        ctx.fillStyle = '#fff6a8';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,245,168,0.26)';
+        ctx.fillRect(b.x - 2, b.y, 4, 20);
+      }
+    }
+
+    function drawFx() {
+      for (const p of state.particles) {
+        ctx.globalAlpha = p.life / 38;
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x, p.y, 4, 4);
+      }
+      ctx.globalAlpha = 1;
+      for (const f of state.floaters) {
+        ctx.globalAlpha = clamp(f.life / 54, 0, 1);
+        drawText(f.x, f.y, f.text, f.color, 16, 'center', 700);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function drawWorld() {
+      drawBackground();
+      drawBoardStack();
+      drawZombies();
+      drawBullets();
+      drawPlayer();
+      drawFx();
+      if (!state.running && !state.gameOver && !state.won) {
+        drawText(window.innerWidth / 2, window.innerHeight * 0.72, '按 Space 开始', '#ffffff', 26, 'center', 800);
+      }
+    }
+
+    function drawHpBar(x, y, w, h, ratio, color) {
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      roundRect(x - w/2, y - h/2, w, h, 999, true);
+      ctx.fillStyle = color;
+      roundRect(x - w/2, y - h/2, Math.max(0, w * clamp(ratio, 0, 1)), h, 999, true);
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      ctx.lineWidth = 1;
+      roundRect(x - w/2, y - h/2, w, h, 999, false, true);
+    }
+
+    function labelLane(text, x, y, color) {
+      ctx.fillStyle = 'rgba(0,0,0,0.18)';
+      roundRect(x - 86, y - 14, 172, 28, 999, true);
+      drawText(x, y + 1, text, color, 14, 'center', 700);
+    }
+
+    function drawText(x, y, text, color = '#fff', size = 16, align = 'left', weight = 600) {
+      ctx.fillStyle = color;
+      ctx.font = `${weight} ${size}px Inter, system-ui, sans-serif`;
+      ctx.textAlign = align;
+      ctx.fillText(text, x, y);
+    }
+
+    function roundRect(x, y, w, h, r, fill = false, stroke = false) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      if (fill) ctx.fill();
+      if (stroke) ctx.stroke();
+    }
+
+    function syncUI() {
+      const p = state.player;
+      const board = currentBoard();
+      const nearest = getNearestZombie();
+      ui.playerHp.textContent = Math.ceil(p.hp);
+      ui.playerHpSub.textContent = `MAX ${p.maxHp}`;
+      ui.damage.textContent = p.damage.toFixed(2);
+      ui.damageSub.textContent = `穿透 ${p.pierce} · 爆炸 ${p.explosive || 0}`;
+      ui.fireRate.textContent = (1000 / p.fireInterval).toFixed(1) + '/s';
+      ui.fireRateSub.textContent = `弹数 ${p.bulletsPerShot} · 弹速 ${p.bulletSpeed.toFixed(1)}`;
+      ui.boardLayer.textContent = board ? `${board.layer} / ${state.boardStack.boards.length}` : '0 / 0';
+      ui.boardHp.textContent = board ? `HP ${Math.max(0, Math.ceil(board.hp))} / ${board.maxHp}` : '等待下个木板栈';
+      ui.zombieHp.textContent = nearest ? `HP ${Math.ceil(nearest.hp)} / ${nearest.maxHp}` : '6 / 排';
+      ui.zombieSub.textContent = nearest ? `接触伤害 ${nearest.contactDamage}` : '逐波变强';
+      ui.goldWave.textContent = `${state.gold} / ${state.wave}`;
+      const progressPct = Math.min(100, Math.round((state.worldDistance / state.config.winDistance) * 100));
+      ui.progress.textContent = state.won ? '已通关' : `进度 ${progressPct}% · ${state.upgrades[0] || '准备升级'}`;
+      window.game = exposeGame();
+    }
+
+    function getNearestZombie() {
+      let best = null;
+      let bestDist = Infinity;
+      for (const row of state.zombieRows) {
+        for (const zombie of row.zombies) {
+          if (!zombie.alive) continue;
+          const dy = Math.abs(row.y + zombie.yOffset - state.player.y);
+          if (dy < bestDist) { bestDist = dy; best = zombie; }
+        }
+      }
+      return best;
+    }
+
+    function loop(ts) {
+      const dt = Math.min(34, ts - (state.time || ts));
+      state.time = ts;
+      update(dt);
+      drawWorld();
+      requestAnimationFrame(loop);
+    }
+
+    function buildDebugPanel() {
+      const defs = [
+        ['worldSpeedScale', '物体速度倍率'],
+        ['keyboardSpeed', '键盘移动速度'],
+        ['boardMinLayers', '木板最少层数'],
+        ['boardMaxLayers', '木板最多层数'],
+        ['boardBaseHp', '木板基础HP'],
+        ['boardWaveGrowth', '木板每波成长'],
+        ['boardLayerGrowth', '木板每层成长'],
+        ['boardRandomBonusChance', '随机奖励概率'],
+        ['boardSpeedBase', '木板下移速度'],
+        ['zombieBaseHp', '僵尸基础HP'],
+        ['zombieHpWaveGrowth', '僵尸每波成长'],
+        ['zombieContactDamageBase', '僵尸基础碰撞伤害'],
+        ['zombieContactDamageGrowth', '僵尸伤害成长'],
+        ['zombieRowInterval', '僵尸行刷新间隔ms'],
+        ['zombieSpeedBase', '僵尸基础速度'],
+        ['zombieSpeedRamp', '僵尸每波增速'],
+        ['rowsPerWave', '每波行数'],
+        ['winDistance', '通关距离'],
+      ];
+      ui.debugPanel.innerHTML = '<h3>Balance Debug</h3>' + defs.map(([key, label]) => `
+        <div class="debug-row">
+          <label>${label}</label>
+          <input data-key="${key}" type="number" step="0.01" value="${state.config[key]}" />
+        </div>`).join('') + `
+        <div class="debug-actions">
+          <button id="applyDebug">应用并重开</button>
+          <button id="resetDebug">恢复默认</button>
+        </div>`;
+      ui.debugPanel.querySelector('#applyDebug').onclick = () => {
+        ui.debugPanel.querySelectorAll('input[data-key]').forEach(el => state.config[el.dataset.key] = Number(el.value));
+        resetGame();
+      };
+      ui.debugPanel.querySelector('#resetDebug').onclick = () => {
+        state.config = JSON.parse(JSON.stringify(defaults));
+        buildDebugPanel();
+        resetGame();
+      };
+    }
+
+    ui.debugToggle.onclick = () => {
+      state.debugOpen = !state.debugOpen;
+      ui.debugPanel.classList.toggle('open', state.debugOpen);
+    };
+
+    window.addEventListener('resize', () => { resize(); resetGame(); });
+    window.addEventListener('keydown', (e) => {
+      state.keys.add(e.code);
+      if (e.code === 'Space' && !state.running && !state.gameOver && !state.won) {
+        state.running = true;
+        ui.notice.classList.add('hidden');
+      }
+      if (e.code === 'KeyR') resetGame();
+      if (e.code === 'Backquote') {
+        state.debugOpen = !state.debugOpen;
+        ui.debugPanel.classList.toggle('open', state.debugOpen);
+      }
+    });
+    window.addEventListener('keyup', (e) => state.keys.delete(e.code));
+
+    function handlePointer(clientX) {
+      const rect = corridorRect();
+      state.player.x = clamp(clientX, rect.x + lanePadding(), rect.x + rect.w - lanePadding());
+    }
+    window.addEventListener('pointerdown', e => { state.touchActive = true; if (!state.running && !state.gameOver && !state.won) { state.running = true; ui.notice.classList.add('hidden'); } handlePointer(e.clientX); });
+    window.addEventListener('pointermove', e => { if (state.touchActive) handlePointer(e.clientX); });
+    window.addEventListener('pointerup', () => state.touchActive = false);
+
+    resize();
+    buildDebugPanel();
+    resetGame();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
